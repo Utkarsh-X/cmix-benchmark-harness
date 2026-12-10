@@ -1,0 +1,111 @@
+name: CRIU Synthetic Smoke Test
+
+on:
+  workflow_dispatch:
+
+jobs:
+  checkpoint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      control_sha256: ${{ steps.control.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CRIU and dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential criu zstd
+
+      - name: Record runner environment
+        run: bash scripts/collect_runner_env.sh
+
+      - name: Fail-closed CRIU capability check
+        run: sudo criu check
+
+      - name: Build synthetic multi-threaded worker
+        run: make -C criu_smoke_test
+
+      - name: Run uninterrupted control
+        id: control
+        run: |
+          mkdir -p /tmp/criu_work
+          ./criu_smoke_test/synth_worker --steps 1000 --out /tmp/criu_work/control.bin
+          SHA=$(sha256sum /tmp/criu_work/control.bin | awk '{print $1}')
+          echo "control_sha256=$SHA"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Run worker to checkpoint barrier and CRIU dump
+        run: |
+          mkdir -p /tmp/criu_work/ckpt_dir
+          cd /tmp/criu_work
+          setsid "$GITHUB_WORKSPACE/criu_smoke_test/synth_worker" \
+            --steps 1000 \
+            --pause-step 500 \
+            --out /tmp/criu_work/output.bin \
+            --ready-file /tmp/criu_work/ready.flag \
+            --resume-file /tmp/criu_work/resume.flag \
+            --done-file /tmp/criu_work/done.flag \
+            </dev/null >/tmp/criu_work/worker.log 2>&1 &
+          WPID=$!
+          for i in $(seq 1 120); do
+            [ -f /tmp/criu_work/ready.flag ] && break
+            sleep 0.2
+          done
+          test -f /tmp/criu_work/ready.flag
+          grep -E 'VmRSS|VmHWM|Threads' /proc/$WPID/status || true
+          T0=$(date +%s%N)
+          sudo criu dump -t "$WPID" -D /tmp/criu_work/ckpt_dir -v4 -o /tmp/criu_work/dump.log
+          T1=$(date +%s%N)
+          echo "Checkpoint ms: $(( (T1 - T0) / 1000000 ))"
+          sudo tar -I zstd -cf /tmp/criu_work/criu_bundle.tar.zst -C /tmp/criu_work ckpt_dir output.bin
+          ls -lh /tmp/criu_work/criu_bundle.tar.zst
+          sha256sum /tmp/criu_work/criu_bundle.tar.zst
+
+      - name: Upload CRIU checkpoint bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: criu-smoke-bundle
+          path: /tmp/criu_work/criu_bundle.tar.zst
+          retention-days: 7
+
+  restore:
+    needs: checkpoint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CRIU and zstd
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y criu zstd
+
+      - name: Record runner environment
+        run: bash scripts/collect_runner_env.sh
+
+      - name: Download CRIU checkpoint bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: criu-smoke-bundle
+          path: /tmp/criu_work
+
+      - name: Restore process in fresh job and verify output
+        run: |
+          cd /tmp/criu_work
+          sudo tar -I zstd -xf /tmp/criu_work/criu_bundle.tar.zst -C /tmp/criu_work
+          T0=$(date +%s%N)
+          sudo criu restore -D /tmp/criu_work/ckpt_dir -d -v4 -o /tmp/criu_work/restore.log
+          T1=$(date +%s%N)
+          echo "Restore ms: $(( (T1 - T0) / 1000000 ))"
+          touch /tmp/criu_work/resume.flag
+          for i in $(seq 1 120); do
+            [ -f /tmp/criu_work/done.flag ] && break
+            sleep 0.2
+          done
+          test -f /tmp/criu_work/done.flag
+          RESTORED_SHA=$(sha256sum /tmp/criu_work/output.bin | awk '{print $1}')
+          CONTROL_SHA="${{ needs.checkpoint.outputs.control_sha256 }}"
+          echo "control_sha256=$CONTROL_SHA"
+          echo "restored_sha256=$RESTORED_SHA"
+          test "$RESTORED_SHA" = "$CONTROL_SHA"

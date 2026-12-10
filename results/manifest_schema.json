@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CMIX Benchmark Experiment Manifest",
+  "type": "object",
+  "required": [
+    "experiment_id",
+    "canonical_repo",
+    "cmix_commit_sha",
+    "branch",
+    "runner_env",
+    "inputs",
+    "outputs",
+    "telemetry_peak",
+    "status"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "canonical_repo": "https://github.com/Utkarsh-X/cmix",
+  "research_branch": "research/neif2-task012-history",
+  "immutable_commit_sha": "e25bedfe908edaaa5086eeaa20982364fece4f0f",
+  "production_patch": {
+    "path": "competitive_architecture_research/prod_bitlstm_reset_policy.patch",
+    "lf_sha256": "d17d15b3f58ed5a42f928064ea1bf612d6af19c29caa08af01bdc7ab9250995f"
+  },
+  "variants": {
+    "prod_p0": { "BITLSTM_PERIODIC_RESET": 1, "BITLSTM_RESET_ON_SLOT_SWITCH": 0 },
+    "prod_p2": { "BITLSTM_PERIODIC_RESET": 0, "BITLSTM_RESET_ON_SLOT_SWITCH": 1 }
+  }
+}
