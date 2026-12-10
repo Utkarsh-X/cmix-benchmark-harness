@@ -10,10 +10,12 @@ jobs:
     outputs:
       control_sha256: ${{ steps.control.outputs.sha256 }}
       src_kernel_release: ${{ steps.env.outputs.kernel_release }}
-      src_criu_version: ${{ steps.env.outputs.criu_version }}
+      src_os_version: ${{ steps.env.outputs.os_version }}
       src_arch: ${{ steps.env.outputs.arch }}
-      src_criu_sha256: ${{ steps.install_criu.outputs.criu_sha256 }}
+      src_criu_version: ${{ steps.env.outputs.criu_version }}
       src_criu_commit: ${{ steps.install_criu.outputs.criu_commit }}
+      src_criu_sha256: ${{ steps.install_criu.outputs.criu_sha256 }}
+      src_worker_sha256: ${{ steps.worker_pkg.outputs.worker_sha256 }}
     steps:
       - uses: actions/checkout@v4
 
@@ -27,6 +29,10 @@ jobs:
             libaio-dev libgnutls28-dev libbsd-dev
           git clone --depth 1 --branch v4.3.1 https://github.com/checkpoint-restore/criu.git /tmp/criu-src
           CRIU_COMMIT=$(git -C /tmp/criu-src rev-parse HEAD)
+          if [ "$CRIU_COMMIT" != "3ce556b7e8291c1bfdca974962f6282d7802b69f" ]; then
+            echo "Unexpected CRIU commit: $CRIU_COMMIT"
+            exit 1
+          fi
           make -C /tmp/criu-src -j"$(nproc)"
           sudo install -m 755 /tmp/criu-src/criu/criu /usr/local/bin/criu
           CRIU_SHA=$(sha256sum /usr/local/bin/criu | awk '{print $1}')
@@ -49,28 +55,50 @@ jobs:
           echo "criu_version=$CRIU_VER"
           echo "kernel_release=$KREL" >> "$GITHUB_OUTPUT"
           echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
+          echo "os_version=$OS_VER" >> "$GITHUB_OUTPUT"
           echo "criu_version=$CRIU_VER" >> "$GITHUB_OUTPUT"
 
       - name: Fail-closed CRIU capability check
         run: sudo criu check
 
-      - name: Build synthetic multi-threaded worker
-        run: make -C criu_smoke_test
+      - name: Build and stage worker executable with dependency manifest
+        id: worker_pkg
+        run: |
+          make -C criu_smoke_test
+          mkdir -p /tmp/criu_work/bin /tmp/criu_work/cpuinfo /tmp/criu_work/ckpt_dir
+          cp criu_smoke_test/synth_worker /tmp/criu_work/bin/synth_worker
+          chmod 755 /tmp/criu_work/bin/synth_worker
+          WSHA=$(sha256sum /tmp/criu_work/bin/synth_worker | awk '{print $1}')
+          echo "worker_path=/tmp/criu_work/bin/synth_worker"
+          echo "worker_sha256=$WSHA"
+          echo "worker_sha256=$WSHA" >> "$GITHUB_OUTPUT"
+          {
+            echo "ldd_version=$(ldd --version | head -n 1)"
+            ldd /tmp/criu_work/bin/synth_worker
+            echo "=== library_sha256 ==="
+            for lib in $(ldd /tmp/criu_work/bin/synth_worker | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}'); do
+              sha256sum "$lib"
+              readelf -n "$lib" 2>/dev/null | grep -E 'Build ID' || true
+            done
+          } | tee /tmp/criu_work/deps_manifest.txt
+
+      - name: Dump CRIU CPU compatibility image
+        run: |
+          sudo criu cpuinfo dump -D /tmp/criu_work/cpuinfo
+          ls -la /tmp/criu_work/cpuinfo
 
       - name: Run uninterrupted control
         id: control
         run: |
-          mkdir -p /tmp/criu_work
-          ./criu_smoke_test/synth_worker --steps 1000 --out /tmp/criu_work/control.bin
+          /tmp/criu_work/bin/synth_worker --steps 1000 --out /tmp/criu_work/control.bin
           SHA=$(sha256sum /tmp/criu_work/control.bin | awk '{print $1}')
           echo "control_sha256=$SHA"
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Run worker to checkpoint barrier and CRIU dump
         run: |
-          mkdir -p /tmp/criu_work/ckpt_dir
           cd /tmp/criu_work
-          setsid "$GITHUB_WORKSPACE/criu_smoke_test/synth_worker" \
+          setsid /tmp/criu_work/bin/synth_worker \
             --steps 1000 \
             --pause-step 500 \
             --out /tmp/criu_work/output.bin \
@@ -89,7 +117,7 @@ jobs:
           sudo criu dump -t "$WPID" -D /tmp/criu_work/ckpt_dir -v4 -o /tmp/criu_work/dump.log
           T1=$(date +%s%N)
           echo "Checkpoint ms: $(( (T1 - T0) / 1000000 ))"
-          sudo tar -I zstd -cf /tmp/criu_work/criu_bundle.tar.zst -C /tmp/criu_work ckpt_dir output.bin
+          sudo tar -I zstd -cf /tmp/criu_work/criu_bundle.tar.zst -C /tmp/criu_work ckpt_dir output.bin bin/synth_worker cpuinfo deps_manifest.txt
           ls -lh /tmp/criu_work/criu_bundle.tar.zst
           sha256sum /tmp/criu_work/criu_bundle.tar.zst
 
@@ -123,30 +151,42 @@ jobs:
             libaio-dev libgnutls28-dev libbsd-dev
           git clone --depth 1 --branch v4.3.1 https://github.com/checkpoint-restore/criu.git /tmp/criu-src
           CRIU_COMMIT=$(git -C /tmp/criu-src rev-parse HEAD)
+          if [ "$CRIU_COMMIT" != "3ce556b7e8291c1bfdca974962f6282d7802b69f" ]; then
+            echo "Unexpected CRIU commit: $CRIU_COMMIT"
+            exit 1
+          fi
           make -C /tmp/criu-src -j"$(nproc)"
           sudo install -m 755 /tmp/criu-src/criu/criu /usr/local/bin/criu
           CRIU_SHA=$(sha256sum /usr/local/bin/criu | awk '{print $1}')
           echo "criu_commit=$CRIU_COMMIT"
           echo "criu_sha256=$CRIU_SHA"
+          echo "criu_commit=$CRIU_COMMIT" >> "$GITHUB_OUTPUT"
 
-      - name: Record runner environment and verify compatibility
+      - name: Record runner environment and check baseline compatibility
         run: |
           bash scripts/collect_runner_env.sh
           DST_KREL=$(uname -r)
           DST_ARCH=$(uname -m)
           DST_OS=$(grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"')
           DST_CRIU=$(criu --version | tr '\n' ' ' | xargs)
-          echo "dst_kernel_release=$DST_KREL"
-          echo "dst_arch=$DST_ARCH"
-          echo "dst_os_version=$DST_OS"
-          echo "dst_criu_version=$DST_CRIU"
+          DST_COMMIT="${{ steps.install_criu.outputs.criu_commit }}"
           SRC_KREL="${{ needs.checkpoint.outputs.src_kernel_release }}"
           SRC_ARCH="${{ needs.checkpoint.outputs.src_arch }}"
+          SRC_OS="${{ needs.checkpoint.outputs.src_os_version }}"
           SRC_CRIU="${{ needs.checkpoint.outputs.src_criu_version }}"
-          if [ "$DST_KREL" != "$SRC_KREL" ] || [ "$DST_ARCH" != "$SRC_ARCH" ] || [ "$DST_CRIU" != "$SRC_CRIU" ]; then
-            echo "ENVIRONMENT MISMATCH: src=($SRC_KREL, $SRC_ARCH, $SRC_CRIU) dst=($DST_KREL, $DST_ARCH, $DST_CRIU)"
+          SRC_COMMIT="${{ needs.checkpoint.outputs.src_criu_commit }}"
+          echo "src_kernel_release=$SRC_KREL | dst_kernel_release=$DST_KREL"
+          echo "src_os_version=$SRC_OS | dst_os_version=$DST_OS"
+          echo "src_arch=$SRC_ARCH | dst_arch=$DST_ARCH"
+          echo "src_criu_version=$SRC_CRIU | dst_criu_version=$DST_CRIU"
+          echo "src_criu_commit=$SRC_COMMIT | dst_criu_commit=$DST_COMMIT"
+          if [ "$DST_ARCH" != "$SRC_ARCH" ] || [ "$DST_OS" != "$SRC_OS" ] || [ "$DST_CRIU" != "$SRC_CRIU" ] || [ "$DST_COMMIT" != "$SRC_COMMIT" ]; then
+            echo "BASELINE COMPATIBILITY MISMATCH"
             exit 1
           fi
+
+      - name: Fail-closed CRIU capability check on destination
+        run: sudo criu check
 
       - name: Download CRIU checkpoint bundle
         uses: actions/download-artifact@v4
@@ -154,10 +194,39 @@ jobs:
           name: criu-smoke-bundle
           path: /tmp/criu_work
 
+      - name: Extract bundle and verify executable, libraries, and CPU compatibility
+        run: |
+          mkdir -p /tmp/criu_work
+          sudo tar -I zstd -xf /tmp/criu_work/criu_bundle.tar.zst -C /tmp/criu_work
+          test -x /tmp/criu_work/bin/synth_worker
+          DST_WSHA=$(sha256sum /tmp/criu_work/bin/synth_worker | awk '{print $1}')
+          SRC_WSHA="${{ needs.checkpoint.outputs.src_worker_sha256 }}"
+          echo "src_worker_sha256=$SRC_WSHA"
+          echo "dst_worker_sha256=$DST_WSHA"
+          test "$DST_WSHA" = "$SRC_WSHA"
+          echo "=== Destination ldd ==="
+          ldd /tmp/criu_work/bin/synth_worker
+          echo "=== Source deps_manifest.txt ==="
+          cat /tmp/criu_work/deps_manifest.txt
+          for lib in $(ldd /tmp/criu_work/bin/synth_worker | awk '{for(i=1;i<=NF;i++) if($i ~ /^\//) print $i}'); do
+            test -f "$lib"
+            DST_LIB_SHA=$(sha256sum "$lib" | awk '{print $1}')
+            SRC_LIB_SHA=$(awk -v p="$lib" '$2==p {print $1}' /tmp/criu_work/deps_manifest.txt)
+            echo "lib=$lib src_sha=$SRC_LIB_SHA dst_sha=$DST_LIB_SHA"
+            if [ "$DST_LIB_SHA" != "$SRC_LIB_SHA" ]; then
+              echo "USERSPACE LIBRARY MISMATCH for $lib"
+              exit 1
+            fi
+          done
+          echo "=== CRIU CPU Compatibility Check ==="
+          if ! sudo criu cpuinfo check -D /tmp/criu_work/cpuinfo; then
+            echo "BLOCKED — CPU COMPATIBILITY"
+            exit 1
+          fi
+
       - name: Restore process in fresh job and verify output
         run: |
           cd /tmp/criu_work
-          sudo tar -I zstd -xf /tmp/criu_work/criu_bundle.tar.zst -C /tmp/criu_work
           T0=$(date +%s%N)
           sudo criu restore -D /tmp/criu_work/ckpt_dir -d -v4 -o /tmp/criu_work/restore.log
           T1=$(date +%s%N)
@@ -177,4 +246,5 @@ jobs:
       - name: Restore diagnostic log on failure
         if: failure()
         run: |
-          test -f /tmp/criu_work/restore.log && tail -n 120 /tmp/criu_work/restore.log || true
+          test -f /tmp/criu_work/restore.log && tail -n 150 /tmp/criu_work/restore.log || true
+          test -f /tmp/criu_work/worker.log && cat /tmp/criu_work/worker.log || true

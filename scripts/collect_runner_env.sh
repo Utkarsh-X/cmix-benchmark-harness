@@ -2,7 +2,10 @@
 set -euo pipefail
 echo "=== Runner Environment ==="
 uname -a
-lscpu | grep -E 'Model name|CPU\(s\)|Flags' || true
+uname -r
+cat /etc/os-release
+ldd --version | head -n 1
+lscpu | grep -E 'Model name|Vendor ID|CPU\(s\)|Flags' || true
 free -h
 df -h / /tmp || df -h
 criu --version || true
