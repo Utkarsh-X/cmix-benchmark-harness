@@ -15,7 +15,13 @@ jobs:
       - name: Install CRIU and dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential criu zstd
+          sudo apt-get install -y build-essential git pkg-config zstd \
+            libprotobuf-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
+            python3-protobuf libnl-3-dev libnet-dev libcap-dev uuid-dev \
+            libaio-dev libgnutls28-dev libbsd-dev
+          git clone --depth 1 --branch v4.0 https://github.com/checkpoint-restore/criu.git /tmp/criu-src
+          make -C /tmp/criu-src -j"$(nproc)"
+          sudo install -m 755 /tmp/criu-src/criu/criu /usr/local/bin/criu
 
       - name: Record runner environment
         run: bash scripts/collect_runner_env.sh
@@ -79,7 +85,13 @@ jobs:
       - name: Install CRIU and zstd
         run: |
           sudo apt-get update
-          sudo apt-get install -y criu zstd
+          sudo apt-get install -y build-essential git pkg-config zstd \
+            libprotobuf-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
+            python3-protobuf libnl-3-dev libnet-dev libcap-dev uuid-dev \
+            libaio-dev libgnutls28-dev libbsd-dev
+          git clone --depth 1 --branch v4.0 https://github.com/checkpoint-restore/criu.git /tmp/criu-src
+          make -C /tmp/criu-src -j"$(nproc)"
+          sudo install -m 755 /tmp/criu-src/criu/criu /usr/local/bin/criu
 
       - name: Record runner environment
         run: bash scripts/collect_runner_env.sh
