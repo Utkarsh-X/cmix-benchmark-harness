@@ -5,6 +5,6 @@
 - Every job must record actual `lscpu`, `free -h`, `df -h`, OS/kernel, and timeout settings.
 
 ## 2. Artifact & Checkpoint Hygiene
-- Verify free disk (`df -h`), artifact size limits (`10 GB` max per Actions artifact), and retention (`7 days` for transient checkpoints) before uploading.
+- Verify free disk (`df -h`), included GitHub Actions artifact storage quota for the active GitHub plan (do not assume a universal 10 GB allowance), and short retention (`7 days` for transient checkpoints) before uploading.
 - Never commit checkpoints or large outputs to Git.
 - Never delete unique experiment outputs before their SHA-256 hashes and provenance manifests are recorded.

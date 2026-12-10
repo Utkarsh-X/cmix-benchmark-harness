@@ -9,22 +9,47 @@ jobs:
     timeout-minutes: 15
     outputs:
       control_sha256: ${{ steps.control.outputs.sha256 }}
+      src_kernel_release: ${{ steps.env.outputs.kernel_release }}
+      src_criu_version: ${{ steps.env.outputs.criu_version }}
+      src_arch: ${{ steps.env.outputs.arch }}
+      src_criu_sha256: ${{ steps.install_criu.outputs.criu_sha256 }}
+      src_criu_commit: ${{ steps.install_criu.outputs.criu_commit }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install CRIU and dependencies
+      - name: Install CRIU v4.3.1 and dependencies
+        id: install_criu
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git pkg-config zstd \
             libprotobuf-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
             python3-protobuf libnl-3-dev libnet-dev libcap-dev uuid-dev \
             libaio-dev libgnutls28-dev libbsd-dev
-          git clone --depth 1 --branch v4.0 https://github.com/checkpoint-restore/criu.git /tmp/criu-src
+          git clone --depth 1 --branch v4.3.1 https://github.com/checkpoint-restore/criu.git /tmp/criu-src
+          CRIU_COMMIT=$(git -C /tmp/criu-src rev-parse HEAD)
           make -C /tmp/criu-src -j"$(nproc)"
           sudo install -m 755 /tmp/criu-src/criu/criu /usr/local/bin/criu
+          CRIU_SHA=$(sha256sum /usr/local/bin/criu | awk '{print $1}')
+          echo "criu_commit=$CRIU_COMMIT"
+          echo "criu_sha256=$CRIU_SHA"
+          echo "criu_commit=$CRIU_COMMIT" >> "$GITHUB_OUTPUT"
+          echo "criu_sha256=$CRIU_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Record runner environment
-        run: bash scripts/collect_runner_env.sh
+        id: env
+        run: |
+          bash scripts/collect_runner_env.sh
+          KREL=$(uname -r)
+          ARCH=$(uname -m)
+          OS_VER=$(grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"')
+          CRIU_VER=$(criu --version | tr '\n' ' ' | xargs)
+          echo "kernel_release=$KREL"
+          echo "arch=$ARCH"
+          echo "os_version=$OS_VER"
+          echo "criu_version=$CRIU_VER"
+          echo "kernel_release=$KREL" >> "$GITHUB_OUTPUT"
+          echo "arch=$ARCH" >> "$GITHUB_OUTPUT"
+          echo "criu_version=$CRIU_VER" >> "$GITHUB_OUTPUT"
 
       - name: Fail-closed CRIU capability check
         run: sudo criu check
@@ -68,6 +93,12 @@ jobs:
           ls -lh /tmp/criu_work/criu_bundle.tar.zst
           sha256sum /tmp/criu_work/criu_bundle.tar.zst
 
+      - name: Dump diagnostic log on failure
+        if: failure()
+        run: |
+          test -f /tmp/criu_work/dump.log && tail -n 120 /tmp/criu_work/dump.log || true
+          test -f /tmp/criu_work/worker.log && cat /tmp/criu_work/worker.log || true
+
       - name: Upload CRIU checkpoint bundle
         uses: actions/upload-artifact@v4
         with:
@@ -82,19 +113,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install CRIU and zstd
+      - name: Install CRIU v4.3.1 and zstd
+        id: install_criu
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential git pkg-config zstd \
             libprotobuf-dev libprotobuf-c-dev protobuf-c-compiler protobuf-compiler \
             python3-protobuf libnl-3-dev libnet-dev libcap-dev uuid-dev \
             libaio-dev libgnutls28-dev libbsd-dev
-          git clone --depth 1 --branch v4.0 https://github.com/checkpoint-restore/criu.git /tmp/criu-src
+          git clone --depth 1 --branch v4.3.1 https://github.com/checkpoint-restore/criu.git /tmp/criu-src
+          CRIU_COMMIT=$(git -C /tmp/criu-src rev-parse HEAD)
           make -C /tmp/criu-src -j"$(nproc)"
           sudo install -m 755 /tmp/criu-src/criu/criu /usr/local/bin/criu
+          CRIU_SHA=$(sha256sum /usr/local/bin/criu | awk '{print $1}')
+          echo "criu_commit=$CRIU_COMMIT"
+          echo "criu_sha256=$CRIU_SHA"
 
-      - name: Record runner environment
-        run: bash scripts/collect_runner_env.sh
+      - name: Record runner environment and verify compatibility
+        run: |
+          bash scripts/collect_runner_env.sh
+          DST_KREL=$(uname -r)
+          DST_ARCH=$(uname -m)
+          DST_OS=$(grep '^PRETTY_NAME=' /etc/os-release | cut -d= -f2- | tr -d '"')
+          DST_CRIU=$(criu --version | tr '\n' ' ' | xargs)
+          echo "dst_kernel_release=$DST_KREL"
+          echo "dst_arch=$DST_ARCH"
+          echo "dst_os_version=$DST_OS"
+          echo "dst_criu_version=$DST_CRIU"
+          SRC_KREL="${{ needs.checkpoint.outputs.src_kernel_release }}"
+          SRC_ARCH="${{ needs.checkpoint.outputs.src_arch }}"
+          SRC_CRIU="${{ needs.checkpoint.outputs.src_criu_version }}"
+          if [ "$DST_KREL" != "$SRC_KREL" ] || [ "$DST_ARCH" != "$SRC_ARCH" ] || [ "$DST_CRIU" != "$SRC_CRIU" ]; then
+            echo "ENVIRONMENT MISMATCH: src=($SRC_KREL, $SRC_ARCH, $SRC_CRIU) dst=($DST_KREL, $DST_ARCH, $DST_CRIU)"
+            exit 1
+          fi
 
       - name: Download CRIU checkpoint bundle
         uses: actions/download-artifact@v4
@@ -121,3 +173,8 @@ jobs:
           echo "control_sha256=$CONTROL_SHA"
           echo "restored_sha256=$RESTORED_SHA"
           test "$RESTORED_SHA" = "$CONTROL_SHA"
+
+      - name: Restore diagnostic log on failure
+        if: failure()
+        run: |
+          test -f /tmp/criu_work/restore.log && tail -n 120 /tmp/criu_work/restore.log || true
