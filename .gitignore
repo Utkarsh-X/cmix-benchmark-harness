@@ -1,0 +1,35 @@
+# Large datasets, archives, binaries, and checkpoints
+enwik8
+enwik9
+*.cmix
+archive9
+comp9
+*.tar.zst
+*.tar.gz
+*.bin
+*.c5
+ckpt_dir/
+ppm.page
+.main_reordered
+.ready4cmix
+
+# Build & temporary files
+*.o
+*.out
+*.profraw
+*.profdata
+build/
+tmp/
+logs/
+*.log
+
+# Credentials & local environment
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*token*
+*secret*
+!.github/
+!docs/PROVENANCE_AND_SECURITY_POLICY.md
